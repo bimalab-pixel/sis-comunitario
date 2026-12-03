@@ -3,6 +3,7 @@
 <head>
 <script src="storage-shim.js"></script>
 <script src="sisc-estado.js"></script>
+<script src="sisc-notificaciones.js"></script>
 
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
@@ -1587,6 +1588,10 @@
                     <input type="text" id="tipo-riesgo-emb" placeholder="Ej: Hipertensión, Diabetes, Anemia...">
                 </div>
 
+                <label for="fecha-deteccion-emb" style="margin-top: 25px; font-weight: 600; color: #555;">📅 Fecha de detección de la embarazada:</label>
+                <input type="date" id="fecha-deteccion-emb">
+                <div style="font-size:0.78em;color:#78909c;margin-top:4px;">Desde esta fecha se programa la visita cada mes (hasta las 35 sem + 6 días). Por defecto es hoy.</div>
+
                 <label style="margin-top: 25px; font-weight: 600; color: #555;">Fuente de Cálculo (Requerido):</label>
                 <div style="display: flex; gap: 20px; margin-top: 10px; margin-bottom: 10px;">
                     <label><input type="radio" name="metodo_calc" value="FUR" checked onchange="toggleFurFusFields('FUR')"> Fecha Última Regla (FUR)</label>
@@ -2083,6 +2088,7 @@ let nubeDesbloqueada = false; // Estado inicial
     }
 
 // Función para obtener la fecha de HOY en formato YYYY-MM-DD respetando tu zona horaria
+document.addEventListener('DOMContentLoaded', function () { try { const f = document.getElementById('fecha-deteccion-emb'); if (f && !f.value) f.value = obtenerFechaLocalISO(); } catch (e) {} });
 function obtenerFechaLocalISO() {
     const now = new Date();
     const year = now.getFullYear();
@@ -2999,6 +3005,16 @@ function importarDatos(event) {
                                 <span class="dato-label">Cálculo Basado en</span>
                                 <span class="dato-valor">${fuenteTexto}</span>
                             </div>
+                            ${(() => {
+                                const _d = fechaDeteccionEmb(p), _pv = proximaVisitaEmb(p);
+                                return `<div class="dato-item" style="grid-column: span 2; background:#f3e5f5; border:1px solid #ce93d8; border-radius:8px;">
+                                    <span class="dato-label">📅 Fecha de detección${_d && _d.estimada ? ' (estimada, puedes corregirla)' : ''}</span>
+                                    <input type="date" class="input-inline-fecha" value="${_d ? _isoLocalEmb(_d.fecha) : ''}" onchange="guardarDeteccionInline(${index}, this)">
+                                    ${(() => { if (!_d || !p.fur) return ''; const _g = Math.round((_d.fecha - crearFechaLocal(p.fur)) / 86400000); if (_g < 0) return ''; const _sm = Math.floor(_g / 7), _ds = _g % 7; return `<span class="dato-sub" style="color:#4a148c;font-weight:700;">🤰 Al detectarla tenía ${_sm} ${_sm === 1 ? 'semana' : 'semanas'} + ${_ds} ${_ds === 1 ? 'día' : 'días'} de gestación</span>`; })()}
+                                    ${_pv ? `<span class="dato-sub" style="color:#6a1b9a;font-weight:600;">➡️ ${_pv}</span>` : ''}
+                                    ${htmlCalendarioEmb(p, index)}
+                                </div>`;
+                            })()}
                         </div>
 
                         <h4 class="seccion-titulo">💉 Esquema de Vacunación</h4>
@@ -3813,9 +3829,12 @@ document.getElementById('registro-form-embarazada').addEventListener('submit', f
         const vivIdEmb = document.getElementById('viv-id-emb').value;
         const vivNumEmb = document.getElementById('viv-num-emb').value;
 
+        const fechaDeteccionEmb = (document.getElementById('fecha-deteccion-emb') && document.getElementById('fecha-deteccion-emb').value) || obtenerFechaLocalISO();
+
         let nuevoRegistro = {
             id: Date.now().toString(),
             registrado_por: MI_USUARIO,
+            fecha_deteccion: fechaDeteccionEmb,
             nombre,
             expediente: expedienteEmb,
             grupo_sanguineo: grupoSanguineoEmb,
@@ -3881,6 +3900,7 @@ document.getElementById('registro-form-embarazada').addEventListener('submit', f
              toggleFurFusFields('FUR');
         }
 
+        try { document.getElementById('fecha-deteccion-emb').value = obtenerFechaLocalISO(); } catch (e) {}
         alert(`✅ Embarazada ${nombre} registrada con éxito.`);
         mostrarSeccion('listado-embarazadas');
 
@@ -4095,6 +4115,7 @@ function confirmarParto() {
         viv_num: paciente.viv_num || null,
         notas: paciente.notas ? [...paciente.notas] : [],
         historial_embarazo: {
+            fecha_deteccion: (function () { const _d = fechaDeteccionEmb(paciente); return _d ? _isoLocalEmb(_d.fecha) : (paciente.fecha_deteccion || ''); })(),
             fur: paciente.fur,
             metodo: paciente.metodo,
             vacunas: paciente.vacunas,
@@ -4411,6 +4432,128 @@ function verificarAutoArchivo() {
         alert(`ℹ️ MANTENIMIENTO: Se archivaron ${movidas} puérperas por finalizar periodo (>42 días).`);
     }
 }
+    // --- VISITA MENSUAL DESDE LA DETECCIÓN ---
+const MAX_DIAS_VISITA_MENSUAL = 35 * 7 + 6; // hasta 35 semanas + 6 días; desde las 36 semanas el seguimiento es semanal
+function _isoLocalEmb(d) { return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+function _sumarMesesEmb(d, k) {
+    const ult = new Date(d.getFullYear(), d.getMonth() + k + 1, 0).getDate(); // último día de ese mes
+    return new Date(d.getFullYear(), d.getMonth() + k, Math.min(d.getDate(), ult));
+}
+// Fecha de detección: la guardada; si no existe (registros antiguos) se estima por el día en que se creó el registro o por su primera nota.
+function fechaDeteccionEmb(p) {
+    let d = null, estimada = false;
+    if (p.fecha_deteccion) { try { d = crearFechaLocal(p.fecha_deteccion); if (isNaN(d)) d = null; } catch (e) { d = null; } }
+    if (!d) {
+        const idn = Number(p.id);
+        if (idn > 1577836800000 && idn <= Date.now() + 86400000) { const t = new Date(idn); d = new Date(t.getFullYear(), t.getMonth(), t.getDate()); estimada = true; }
+    }
+    if (!d && Array.isArray(p.notas) && p.notas.length) {
+        const ts = p.notas.map(n => parsearFechaNota(n)).filter(x => x && x.getTime() > 0);
+        if (ts.length) { const t = new Date(Math.min.apply(null, ts.map(x => x.getTime()))); d = new Date(t.getFullYear(), t.getMonth(), t.getDate()); estimada = true; }
+    }
+    if (d && p.fur) { const fur = crearFechaLocal(p.fur); if (d < fur) return null; }
+    return d ? { fecha: d, estimada } : null;
+}
+// ¿Hay una visita registrada desde esa fecha? Cuenta una nota clínica (no automática) en esta app o una visita del Registro Diario con el mismo nombre.
+function _normNombreEmb(t) { return String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim(); }
+function hayVisitaDesde(p, desde) {
+    try {
+        if (Array.isArray(p.notas)) {
+            for (const n of p.notas) {
+                if (!n || /SISTEMA/.test(String(n.texto || ''))) continue;
+                const f = parsearFechaNota(n);
+                if (f && f.getTime() > 0 && f >= desde) return true;
+            }
+        }
+    } catch (e) {}
+    try {
+        const regs = JSON.parse(localStorage.getItem('rdps_registros') || '[]');
+        const nn = _normNombreEmb(p.nombre), ds = _isoLocalEmb(desde);
+        if (Array.isArray(regs) && nn) for (const r of regs) { if (r && _normNombreEmb(r.nombre) === nn && String(r.fecha || '') >= ds) return true; }
+    } catch (e) {}
+    return false;
+}
+// Próxima visita programada (texto para la ficha)
+function proximaVisitaEmb(p) {
+    if (!p.fur) return null;
+    const det = fechaDeteccionEmb(p); if (!det) return null;
+    const fur = crearFechaLocal(p.fur), hoy = new Date(), hoyZero = new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate());
+    const dgHoy = Math.round((hoyZero - fur) / 86400000);
+    if (dgHoy >= 36 * 7) return 'Seguimiento semanal hasta finalizar el embarazo';
+    for (let k = 1; k <= 10; k++) {
+        const f = _sumarMesesEmb(det.fecha, k);
+        if (Math.round((f - fur) / 86400000) > MAX_DIAS_VISITA_MENSUAL) break;
+        if (f >= hoyZero) return 'Visita mensual #' + k + ': ' + formatDate(f);
+    }
+    const f36 = new Date(fur.getFullYear(), fur.getMonth(), fur.getDate() + 36 * 7);
+    return 'Desde las 36 semanas (' + formatDate(f36) + '): seguimiento semanal';
+}
+// Texto "dd/mm/aaaa — X sem + Y d de gestación en ese momento" para la fecha de detección
+function textoDeteccionEmb(fechaDet, furISO, estimada) {
+    try {
+        const f = fechaDet instanceof Date ? fechaDet : crearFechaLocal(fechaDet);
+        let t = formatDate(f);
+        if (furISO) {
+            const dg = Math.round((f - crearFechaLocal(furISO)) / 86400000);
+            if (dg >= 0) {
+                const _sm = Math.floor(dg / 7), _ds = dg % 7;
+                t += ' — tenía ' + _sm + (_sm === 1 ? ' semana' : ' semanas') + ' + ' + _ds + (_ds === 1 ? ' día' : ' días') + ' de gestación en ese momento';
+            }
+        }
+        return t + (estimada ? ' (fecha estimada)' : '');
+    } catch (e) { return ''; }
+}
+// Calendario completo de visitas programadas de una embarazada
+function calendarioVisitasEmb(p) {
+    if (!p.fur) return null;
+    const det = fechaDeteccionEmb(p); if (!det) return null;
+    const fur = crearFechaLocal(p.fur);
+    const dg = f => Math.round((f - fur) / 86400000);
+    const dfe = d => new Date(fur.getFullYear(), fur.getMonth(), fur.getDate() + d);
+    const L = [{ f: det.fecha, tipo: 'det', txt: 'Detección (primera visita)' }];
+    for (let k = 1; k <= 10; k++) {
+        const f = _sumarMesesEmb(det.fecha, k);
+        if (dg(f) > MAX_DIAS_VISITA_MENSUAL) break;
+        L.push({ f, tipo: 'mes', txt: 'Visita mensual #' + k });
+    }
+    for (let w = 36; w <= 40; w++) {
+        const f = dfe(w * 7); if (f <= det.fecha) continue;
+        L.push({ f, tipo: 'sem', txt: w === 40 ? 'Semana 40: seguimiento y referir urgente a hospital' : 'Semana ' + w + ': visita semanal', extra: 'Recordatorio 2 días después si no hay visita' });
+    }
+    L.sort((a, b) => a.f - b.f);
+    L.forEach(x => { x.sem = Math.floor(dg(x.f) / 7); x.dias = dg(x.f) % 7; });
+    return L;
+}
+function htmlCalendarioEmb(p, index) {
+    const L = calendarioVisitasEmb(p);
+    if (!L) return '';
+    const hoy = new Date(), hz = new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate());
+    const dsem = ['dom', 'lun', 'mar', 'mié', 'jue', 'vie', 'sáb'];
+    let proxima = false;
+    const filas = L.map(x => {
+        let est, col, bg = '#fff';
+        if (x.f < hz) { est = 'Pasada'; col = '#78909c'; }
+        else if (x.f.getTime() === hz.getTime()) { est = 'HOY'; col = '#c62828'; bg = '#ffebee'; proxima = true; }
+        else if (!proxima && x.tipo !== 'vac') { est = 'Próxima'; col = '#6a1b9a'; bg = '#f3e5f5'; proxima = true; }
+        else { est = 'Pendiente'; col = '#455a64'; }
+        return `<div style="display:flex;gap:8px;align-items:flex-start;padding:7px 8px;border-bottom:1px solid #eceff1;background:${bg};">
+            <div style="min-width:82px;font-weight:700;color:${col};font-size:0.85em;">${dsem[x.f.getDay()]} ${formatDate(x.f)}</div>
+            <div style="flex:1;font-size:0.84em;color:#37474f;"><strong>${x.txt}</strong><br><span style="color:#78909c;">${x.sem} sem + ${x.dias} d de gestación${x.extra ? ' · ' + x.extra : ''}</span></div>
+            <div style="font-size:0.72em;font-weight:700;color:${col};white-space:nowrap;">${est}</div>
+        </div>`;
+    }).join('');
+    return `<button type="button" onclick="const d=document.getElementById('cal-visitas-${index}');const a=d.style.display==='none';d.style.display=a?'block':'none';this.textContent=a?'🔼 Ocultar visitas programadas':'📋 Ver todas las visitas programadas (${L.length})';"
+                style="margin-top:8px;width:100%;padding:9px;border:1.5px solid #8e24aa;background:#fff;color:#6a1b9a;border-radius:9px;font-weight:700;font-size:0.85em;cursor:pointer;">📋 Ver todas las visitas programadas (${L.length})</button>
+            <div id="cal-visitas-${index}" style="display:none;margin-top:8px;border:1px solid #ce93d8;border-radius:9px;overflow:hidden;background:#fff;">${filas}
+                <div style="padding:6px 8px;font-size:0.72em;color:#78909c;">Se cuenta desde la fecha de detección, una vez al mes hasta las 35 sem + 6 d; desde las 36 semanas, semanal.</div></div>`;
+}
+function guardarDeteccionInline(index, inputEl) {
+    if (!inputEl.value) return;
+    embarazadas[index].fecha_deteccion = inputEl.value;
+    guardarDatos('embarazadas');
+    mostrarDetalle(index, 'embarazada');
+}
+
     // --- LÓGICA DE ALERTAS (AGREGADO) ---
 function calcularAlertas() {
 const alertas = [];
@@ -4429,15 +4572,37 @@ if(typeof embarazadas !== 'undefined') {
         const diasTotales = Math.floor(diffTime / (1000 * 60 * 60 * 24));
         const semanas = Math.floor(diasTotales / 7);
 
-        if (semanas === 8) alertas.push({p: p.nombre, m: 'Cumple 8 Semanas de Gestación (Dar Seguimiento Mensual)', i: index, tipo: 'embarazada'});
-        if (semanas === 12) alertas.push({p: p.nombre, m: 'Cumple 12 Semanas de gestación (Dar Seguimiento Mensual)', i: index, tipo: 'embarazada'});
-        if (semanas === 16) alertas.push({p: p.nombre, m: 'Cumple 16 semanas de gestación (Dar Seguimiento Mensual)', i: index, tipo: 'embarazada'});
+        // Visita MENSUAL contada desde el día en que se detectó a la embarazada, hasta las 35 sem + 6 días.
+        // (Si no se puede saber la fecha de detección se usa el esquema anterior por semanas de gestación.)
+        const _det = fechaDeteccionEmb(p);
+        if (_det) {
+            for (let k = 1; k <= 10; k++) {
+                const f = _sumarMesesEmb(_det.fecha, k);
+                const dg = Math.round((f.getTime() - fur.getTime()) / 86400000);
+                if (dg > MAX_DIAS_VISITA_MENSUAL) break;
+                if (f.getTime() === hoyZero.getTime()) alertas.push({p: p.nombre, m: 'Visita mensual #' + k + ' (' + k + (k === 1 ? ' mes' : ' meses') + ' desde la detección) · ' + Math.floor(dg / 7) + ' sem + ' + (dg % 7) + ' d de gestación', i: index, tipo: 'embarazada'});
+            }
+        } else {
+            if (semanas === 8) alertas.push({p: p.nombre, m: 'Cumple 8 Semanas de Gestación (Dar Seguimiento Mensual)', i: index, tipo: 'embarazada'});
+            if (semanas === 12) alertas.push({p: p.nombre, m: 'Cumple 12 Semanas de gestación (Dar Seguimiento Mensual)', i: index, tipo: 'embarazada'});
+            if (semanas === 16) alertas.push({p: p.nombre, m: 'Cumple 16 semanas de gestación (Dar Seguimiento Mensual)', i: index, tipo: 'embarazada'});
+            if (semanas === 24) alertas.push({p: p.nombre, m: 'Cumple 24 Semanas de gestación (Dar Seguimiento Mensual)', i: index, tipo: 'embarazada'});
+            if (semanas === 28) alertas.push({p: p.nombre, m: 'Cumple 28 Semanas de gestación (Dar Seguimiento Mensual)', i: index, tipo: 'embarazada'});
+        }
+        // Vacunas (se mantienen por semana de gestación)
         if (semanas === 20) alertas.push({p: p.nombre, m: 'Cumple 20 Semanas de gestación (Dar Seguimiento para aplicación de vacuna DTPa)', i: index, tipo: 'embarazada'});
-        if (semanas === 24) alertas.push({p: p.nombre, m: 'Cumple 24 Semanas de gestación (Dar Seguimiento Mensual)', i: index, tipo: 'embarazada'});
-        if (semanas === 28) alertas.push({p: p.nombre, m: 'Cumple 28 Semanas de gestación (Dar Seguimiento Mensual)', i: index, tipo: 'embarazada'});
         if (semanas === 32) alertas.push({p: p.nombre, m: 'Cumple 32 Semanas de gestación (Dar Seguimiento para aplicación de vacuna Virus Sincitial Respiratorio (VRS)', i: index, tipo: 'embarazada'});
-        if (semanas >= 36 && semanas < 40) alertas.push({p: p.nombre, m: 'Semana ' + semanas + ' (Debe dar seguimiento Semanal hasta Finalizar Embarazo)', i: index, tipo: 'embarazada'});
-        if (semanas === 40) alertas.push({p: p.nombre, m: 'Cumple 40 semanas de gestación (Dar Seguimiento y Referir Urgente a Hospital para Evaluación)', i: index, tipo: 'embarazada'});
+        // Seguimiento SEMANAL (36 a 40 semanas): un aviso el día que cumple cada semana y un recordatorio
+        // 2 días después si todavía no hay una visita registrada en esa semana.
+        if (semanas >= 36 && semanas <= 40) {
+            const _diaSem = diasTotales - semanas * 7;      // 0 = día en que cumple la semana
+            if (_diaSem === 0) {
+                if (semanas === 40) alertas.push({p: p.nombre, m: 'Cumple 40 semanas de gestación (Dar Seguimiento y Referir Urgente a Hospital para Evaluación)', i: index, tipo: 'embarazada'});
+                else alertas.push({p: p.nombre, m: 'Semana ' + semanas + ' (Debe dar seguimiento Semanal hasta Finalizar Embarazo)', i: index, tipo: 'embarazada'});
+            } else if (_diaSem === 2 && !hayVisitaDesde(p, new Date(fur.getFullYear(), fur.getMonth(), fur.getDate() + semanas * 7))) {
+                alertas.push({p: p.nombre, m: '⏰ Recordatorio semana ' + semanas + ': aún no hay visita registrada esta semana' + (semanas === 40 ? ' (Referir Urgente a Hospital para Evaluación)' : ' (Seguimiento Semanal)'), i: index, tipo: 'embarazada'});
+            }
+        }
     });
 }
 
@@ -6263,6 +6428,10 @@ function descargarPDF(index, tipo) {
         } catch (e) { return fechaStr; }
     };
 
+    // Texto del evento (parto o aborto): se define aquí para que lo usen TODAS las secciones (puérpera, archivada e historial)
+    const _esAborto = paciente.tipoEvento === 'aborto';
+    const _evtTxt = _esAborto ? 'ABORTO' : 'PARTO';
+
     // --- CÁLCULOS INICIALES ---
     let edadDoc = paciente.fecha_nacimiento ? calcularEdad(crearFechaLocal(paciente.fecha_nacimiento)) + " años" : "N/A";
 
@@ -6368,6 +6537,7 @@ function descargarPDF(index, tipo) {
                 <span class="valor" style="color:#4a148c; font-size:15px;">${egActual}</span>
             </div>
             <div class="fila"><span class="label">FUR (ÚLTIMA REGLA):</span><span class="valor">${furDoc}</span></div>
+            ${(() => { const _d = fechaDeteccionEmb(paciente); return _d ? `<div class="fila"><span class="label">FECHA DE DETECCIÓN:</span><span class="valor"><strong>${textoDeteccionEmb(_d.fecha, paciente.fur, _d.estimada)}</strong></span></div>` : ''; })()}
             <div class="fila"><span class="label">FECHA PROBABLE PARTO (FPP):</span><span class="valor" style="color:#d81b60; font-weight:bold;">${fppDoc}</span></div>
             <div class="fila"><span class="label">ESTADO:</span><span class="valor">${restanteMsg}</span></div>
             <div class="seccion-head" style="color:#1565c0; border-left:5px solid #1976d2;">💉 ESQUEMA DE VACUNACIÓN</div>
@@ -6392,8 +6562,6 @@ function descargarPDF(index, tipo) {
         `);
     } else if (tipo === 'puerpera') {
         // Puerperio actual
-        const _esAborto = paciente.tipoEvento === 'aborto';
-        const _evtTxt = _esAborto ? 'ABORTO' : 'PARTO';
         let diasPuerp = '-', diasRestantes = '-', estadoPuerp = '';
         try {
             const puerp = calcularPuerperio(crearFechaLocal(paciente.fp));
@@ -6443,6 +6611,7 @@ function descargarPDF(index, tipo) {
             <div class="historial-box">
                 <div class="fila"><span class="label">EDAD GESTACIONAL AL ${_evtTxt}:</span><span class="valor"><strong>${semanasAlNacer}</strong></span></div>
                 <div class="fila"><span class="label">FUR DE ESE EMBARAZO:</span><span class="valor">${formatearConPlecas(h.fur)}</span></div>
+                ${h.fecha_deteccion ? `<div class="fila"><span class="label">FECHA DE DETECCIÓN:</span><span class="valor">${textoDeteccionEmb(h.fecha_deteccion, h.fur || paciente.fur, false)}</span></div>` : ''}
                 <div class="fila"><span class="label">MÉTODO DE CÁLCULO:</span><span class="valor">${h.metodo || 'FUR'}</span></div>
                 ${(h.riesgo_obstetrico === 'si') ? `<div class="fila" style="background:#fff3e0;"><span class="label">RIESGO EN EMBARAZO:</span><span class="valor" style="color:#c62828;font-weight:bold;">⚠️ SÍ — ${h.tipo_riesgo || 'No especificado'}</span></div>` : `<div class="fila"><span class="label">RIESGO EN EMBARAZO:</span><span class="valor" style="color:#2e7d32;">✅ Sin riesgo</span></div>`}
                 ${(h.embarazos_anteriores !== undefined) ? `<div class="fila"><span class="label">ANTECEDENTES (G/P/A):</span><span class="valor"><strong>${h.embarazos_anteriores}G / ${h.partos_anteriores||0}P / ${h.abortos_anteriores||0}A</strong></span></div>` : ''}

@@ -583,6 +583,20 @@
         .vmf-nota .f{font-weight:700;font-size:.74rem;color:#3f51b5;margin-bottom:.15rem}
         .vmf-foot{font-size:.72rem;color:var(--muted);text-align:center;margin-top:.6rem}
         .vm-ficha-btn{margin-right:.4rem}
+        .vmc-box{background:#f3e5f5;border:1px solid #ce93d8;border-radius:11px;padding:.55rem .65rem;margin-bottom:.7rem}
+        .vmc-box .l{font-size:.62rem;font-weight:800;text-transform:uppercase;letter-spacing:.04em;color:#6a1b9a}
+        .vmc-box .v{font-size:.9rem;font-weight:800;color:#4a148c;margin:.1rem 0}
+        .vmc-box .s{font-size:.78rem;color:#6a1b9a;font-weight:600}
+        .vmc-btn{display:block;width:100%;margin:0 0 .7rem;padding:.6rem;border:1.5px solid #8e24aa;background:#fff;color:#6a1b9a;border-radius:10px;font-weight:700;font-size:.82rem;cursor:pointer}
+        .vmc-list{border:1px solid #ce93d8;border-radius:10px;overflow:hidden;margin-bottom:.7rem;background:#fff}
+        .vmc-row{display:flex;gap:.5rem;align-items:flex-start;padding:.42rem .55rem;border-bottom:1px solid #eceff1;font-size:.78rem}
+        .vmc-row:last-child{border-bottom:0}
+        .vmc-row .d{min-width:78px;font-weight:800;color:#455a64}
+        .vmc-row .t{flex:1;color:#37474f}.vmc-row .t em{display:block;font-style:normal;font-size:.7rem;color:#78909c}
+        .vmc-row .e{font-size:.66rem;font-weight:800;white-space:nowrap;color:#455a64}
+        .vmc-row.past .d,.vmc-row.past .e{color:#90a4ae}
+        .vmc-row.hoy{background:#ffebee}.vmc-row.hoy .d,.vmc-row.hoy .e{color:#c62828}
+        .vmc-row.prox{background:#f3e5f5}.vmc-row.prox .d,.vmc-row.prox .e{color:#6a1b9a}
         /* Historia clínica (visitas de Registro Diario) */
         .vmf-head.hist{background:linear-gradient(135deg,var(--navy) 0%,var(--teal) 100%)}
         #vm-hist-cuerpo .vmf-head h3{color:#fff!important;font-family:inherit;margin:0 0 .2rem}
@@ -7292,6 +7306,70 @@ Nombre: ${nombre || 'No especificado'} | Edad: ${edad || 'No especificada'} | No
       const m = String((n && n.fecha) || '').match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/);
       return m ? new Date(+m[3], +m[2] - 1, +m[1]).getTime() : 0;
     }
+    // ── Detección y calendario de visitas de la embarazada (misma lógica que Vigilancia Materna) ──
+    const _VM_MAX_MENSUAL = 35 * 7 + 6;   // visita mensual hasta 35 sem + 6 d; desde las 36 sem, semanal
+    function _vmSumarMeses(d, k) {
+      const ult = new Date(d.getFullYear(), d.getMonth() + k + 1, 0).getDate();
+      return new Date(d.getFullYear(), d.getMonth() + k, Math.min(d.getDate(), ult));
+    }
+    function _vmDeteccion(p) {
+      let d = null, estimada = false;
+      if (p.fecha_deteccion) d = _vmFechaLocal(p.fecha_deteccion);
+      if (!d) {
+        const idn = Number(p.id);
+        if (idn > 1577836800000 && idn <= Date.now() + 86400000) { const t = new Date(idn); d = new Date(t.getFullYear(), t.getMonth(), t.getDate()); estimada = true; }
+      }
+      if (!d && Array.isArray(p.notas)) {
+        const ts = p.notas.map(_vmNotaFecha).filter(x => x > 0);
+        if (ts.length) { const t = new Date(Math.min.apply(null, ts)); d = new Date(t.getFullYear(), t.getMonth(), t.getDate()); estimada = true; }
+      }
+      const fur = _vmFechaLocal(p.fur);
+      if (d && fur && d < fur) return null;
+      return d ? { fecha: d, estimada } : null;
+    }
+    function _vmSemDias(dg) {
+      const sm = Math.floor(dg / 7), ds = dg % 7;
+      return sm + (sm === 1 ? ' semana' : ' semanas') + ' + ' + ds + (ds === 1 ? ' día' : ' días');
+    }
+    function _vmCalendarioEmb(p) {
+      const fur = _vmFechaLocal(p.fur), det = _vmDeteccion(p);
+      if (!fur || !det) return null;
+      const dg = f => _vmDifDias(fur, f);
+      const L = [{ f: det.fecha, txt: 'Detección (primera visita)' }];
+      for (let k = 1; k <= 10; k++) {
+        const f = _vmSumarMeses(det.fecha, k);
+        if (dg(f) > _VM_MAX_MENSUAL) break;
+        L.push({ f, txt: 'Visita mensual #' + k });
+      }
+      for (let w = 36; w <= 40; w++) {
+        const f = _vmMasDias(fur, w * 7); if (f <= det.fecha) continue;
+        L.push({ f, txt: w === 40 ? 'Semana 40: seguimiento y referir urgente a hospital' : 'Semana ' + w + ': visita semanal', extra: 'Recordatorio 2 días después si no hay visita' });
+      }
+      L.sort((a, b) => a.f - b.f);
+      L.forEach(x => { x.dg = dg(x.f); });
+      return { det, lista: L, fur };
+    }
+    function _vmDeteccionHTML(p) {
+      const c = _vmCalendarioEmb(p);
+      if (!c) return '';
+      const hoy = _vmHoy(), dgDet = _vmDifDias(c.fur, c.det.fecha), dsem = ['dom', 'lun', 'mar', 'mié', 'jue', 'vie', 'sáb'];
+      let prox = false, proxTxt = '';
+      const filas = c.lista.map(x => {
+        let cls = '', est = 'Pendiente';
+        if (x.f < hoy) { cls = 'past'; est = 'Pasada'; }
+        else if (x.f.getTime() === hoy.getTime()) { cls = 'hoy'; est = 'HOY'; if (!prox) { prox = true; proxTxt = 'Hoy: ' + x.txt; } }
+        else if (!prox) { cls = 'prox'; est = 'Próxima'; prox = true; proxTxt = x.txt + ': ' + _vmFmt(x.f); }
+        return '<div class="vmc-row ' + cls + '"><div class="d">' + dsem[x.f.getDay()] + ' ' + _vmFmt(x.f) + '</div><div class="t"><b>' + _vmEsc(x.txt) + '</b><em>' + _vmSemDias(x.dg) + ' de gestación' + (x.extra ? ' · ' + _vmEsc(x.extra) : '') + '</em></div><div class="e">' + est + '</div></div>';
+      }).join('');
+      if (!prox) proxTxt = 'Sin visitas pendientes programadas';
+      return '<div class="vmf-t">📅 Detección y visitas programadas</div>' +
+        '<div class="vmc-box"><div class="l">Fecha de detección</div><div class="v">' + _vmFmt(c.det.fecha) + '</div>' +
+        '<div class="s">🤰 Al detectarla tenía ' + _vmSemDias(dgDet) + ' de gestación</div>' +
+        '<div class="s" style="margin-top:.25rem">➡️ ' + _vmEsc(proxTxt) + '</div></div>' +
+        '<button type="button" class="vmc-btn" onclick="const d=document.getElementById(\'vmc-lista\');const a=d.style.display===\'none\';d.style.display=a?\'block\':\'none\';this.textContent=a?\'🔼 Ocultar visitas programadas\':\'📋 Ver todas las visitas programadas (' + c.lista.length + ')\';">📋 Ver todas las visitas programadas (' + c.lista.length + ')</button>' +
+        '<div id="vmc-lista" style="display:none"><div class="vmc-list" style="margin-top:.5rem">' + filas + '</div>' +
+        '<div class="vmf-foot" style="text-align:left;margin:-.4rem 0 .7rem">Una visita al mes desde la detección hasta las 35 sem + 6 d; desde las 36 semanas, semanal.</div></div>';
+    }
     function _vmFichaHTML(f) {
       const p = f.p, hoy = _vmHoy(), emb = f.tipo === 'embarazada';
       const aborto = !emb && p.tipoEvento === 'aborto';
@@ -7314,6 +7392,7 @@ Nombre: ${nombre || 'No especificado'} | Edad: ${edad || 'No especificada'} | No
             Math.floor(dias / 7) + ' sem + ' + (dias % 7) + ' d</span><span class="s">' +
             (rest <= 0 ? '⚠️ Parto completado o post-término' : 'FPP estimada en ' + Math.ceil(rest / 7) + ' semanas') + '</span></div>';
           h += '<div class="vmf-grid">' + _vmIt('📅 FUR', _vmFmt(fur)) + _vmIt('🏁 Fecha probable de parto', _vmFmt(_vmMasDias(fur, 280))) + '</div>';
+          h += _vmDeteccionHTML(p);
         }
       } else {
         const fp = _vmFechaLocal(p.fp);
@@ -7347,6 +7426,10 @@ Nombre: ${nombre || 'No especificado'} | Edad: ${edad || 'No especificada'} | No
       }
 
       const hist = p.historial_embarazo || {};
+      if (!emb && hist.fecha_deteccion && (hist.fur || p.fur)) {
+        const _fd = _vmFechaLocal(hist.fecha_deteccion), _ff = _vmFechaLocal(hist.fur || p.fur);
+        if (_fd && _ff && _fd >= _ff) h += '<div class="vmf-t">📅 Detección del embarazo</div><div class="vmc-box"><div class="v">' + _vmFmt(_fd) + '</div><div class="s">🤰 Al detectarla tenía ' + _vmSemDias(_vmDifDias(_ff, _fd)) + ' de gestación</div></div>';
+      }
       const gpa = k => (p[k] !== undefined && p[k] !== null && p[k] !== '') ? p[k] : (hist[k] !== undefined ? hist[k] : '-');
       h += '<div class="vmf-t">🤰 Antecedentes obstétricos</div><div class="vmf-grid" style="grid-template-columns:repeat(3,1fr)">' +
         _vmIt('Embarazos', _vmEsc(gpa('embarazos_anteriores'))) + _vmIt('Partos', _vmEsc(gpa('partos_anteriores'))) + _vmIt('Abortos', _vmEsc(gpa('abortos_anteriores'))) + '</div>';
